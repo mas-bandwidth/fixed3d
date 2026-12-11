@@ -18,12 +18,12 @@
 set -euo pipefail
 
 FIXED_REPO="https://github.com/mas-bandwidth/fixed.git"
-# fixed v1.6.0 (#68): wide (Q112.16) and time (Q32.32) follow fixed_t's overflow rule (wrap by
-# default, saturate under FIX_SATURATE; division and narrowing always saturate), and fixWideMul /
-# fixWideDiv go through 256-bit intermediates. fixed_t and its vectors are unchanged from 8dda4fc.
-# Pinned by immutable commit (the v1.6.0 tag) rather than a branch; moo vendors the same commit.
-FIXED_PIN="d537f4e9c9ef2061734a28cd1c0aaf66900c1646"
-FIXED_VERSION="v1.6.0"
+# fixed main after #74: fixISqrt128High seeds from an integer estimate, so FIX_SQRT_SEED, the
+# library's last floating point, is gone; every result is bit-identical to v1.6.0. Also since
+# v1.6.0: FIX( x ) takes only compile-time constants (#73) and fixed_turn.h (#72).
+# Pinned by immutable commit rather than a branch; moo vendors the same commit.
+FIXED_PIN="ae8f2fb41921fa08d86d86ff6a7f6051243d3ed3"
+FIXED_VERSION="unreleased-ae8f2fb"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/extern/fixed"
