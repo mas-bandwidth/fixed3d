@@ -52,10 +52,123 @@ typedef int64_t fixed_t;
 /// Negative saturation value
 #define FIX_MIN ( -INT64_MAX )
 
-/// Convert a numeric literal to fixed point at compile time, e.g. FIX( 1.5f ).
-/// Works in static initializers. Rounds to nearest.
-#define FIX( x )                                                                                                              \
+/// The rounding FIX does, with no check that x is a constant. Not for use outside this header:
+/// FIX is the public spelling, and fixFromDouble the run-time one.
+#define FIX_CONSTANT_VALUE_( x )                                                                                              \
 	( (fixed_t)( (double)( x ) * (double)FIX_ONE + ( (double)( x ) >= 0.0 ? 0.5 : -0.5 ) ) )
+
+/// FIX's range: |x| below 2^47, so x * 2^16 fits a fixed_t and never reaches INT64_MIN (reserved).
+#define FIX_CONSTANT_LIMIT_ 140737488355328.0
+
+// FIX's rounding happens in double, and is pinned in test/fix_literal_table.h. Where the compiler
+// evaluates double arithmetic in a wider type (FLT_EVAL_METHOD != 0: x87 without SSE, or clang's
+// -ffp-eval-method=extended) the + 0.5 can round differently and the pins, and fixFromDouble's
+// results, no longer hold. FIX_ALLOW_EXCESS_PRECISION builds anyway, with no such promise.
+#include <float.h>
+#if defined( FLT_EVAL_METHOD ) && FLT_EVAL_METHOD != 0 && !defined( FIX_ALLOW_EXCESS_PRECISION )
+	#error "fixed needs FLT_EVAL_METHOD == 0 (use SSE2 on 32-bit x86): double rounding must match every other platform"
+#endif
+
+/// Convert a numeric constant to fixed point at compile time, e.g. FIX( 1.5f ).
+/// Works in static initializers. Rounds to nearest: x * 2^16 + 0.5 (or - 0.5) in double,
+/// truncated toward zero, which every compiler with FLT_EVAL_METHOD == 0 folds the same way
+/// (checked above; test/fix_literal_test.c pins the table, including the cases where the + 0.5
+/// itself rounds).
+///
+/// x MUST be a constant the compiler evaluates while compiling: a double, float or integer
+/// constant expression, with |x| below 2^47 (FIX( 1e30 ), infinities and NaN do not compile). A
+/// variable or a parameter does not compile; the run-time conversion is the boundary helper
+/// fixFromDouble (or fixFromFloat). No long double: its value differs between platforms (an
+/// L-suffixed constant rounds differently on arm64 and x86-64), so C on gcc and clang and every
+/// C++ compiler refuse one; plain MSVC's long double is a double. The check is on the type, so a
+/// cast hides one: FIX( (double)0.1L ) compiles, and its value is the long double rounded to
+/// double, which can differ between x86-64 (80-bit) and arm64 (128-bit on Linux, 64-bit on Apple)
+/// by double rounding. Never write an L suffix inside FIX. How each compiler is held:
+///
+/// - C++11 and later (every compiler): the value is a template argument, which must be a constant
+///   expression, and a constexpr check refuses long double and an out-of-range value. A constexpr
+///   double is accepted and a const one refused, except by plain MSVC, which takes a const double
+///   with a constant initializer as a constant expression (it is still folded at compile time,
+///   as the template argument). C++98 is not supported.
+/// - C on gcc and clang (and clang-cl): _Static_asserts on __builtin_constant_p( x ), the type
+///   and the range. gcc and clang may also accept a const-qualified object whose value they can
+///   fold (gcc at -O1 and above only), and gcc accepts what it folds itself, such as sin( 1.0 ).
+///   clang also accepts a compound literal, FIX( (double){ 1.5 } ), and at -O0 evaluates it at
+///   run time (gcc refuses it); no cheap check tells it from a constant, so do not write one.
+///   A plain variable or a parameter is refused at every level. The anonymous struct makes gcc's
+///   -Wc++-compat warn at every use.
+/// - C on plain MSVC: the value and range checks are a constant array bound, which MSVC's C
+///   compiler requires to be a compile-time constant (C2057 otherwise; C2118 out of range).
+/// - Any other C compiler: no check; FIX is the plain rounding.
+///
+/// Strict floating point changes this in C. gcc's -frounding-math refuses an inexact constant
+/// such as FIX( 1.0 / 3.0 ) (it will not fold it), so write the value or use fixFromDouble. clang
+/// under #pragma STDC FENV_ACCESS ON, -frounding-math or -ffp-model=strict may still compile
+/// FIX( 0.1 ) in a function body but evaluate it at run time, in the current rounding mode: in
+/// those modes FIX is not a compile-time guarantee there; use it in static initializers or with
+/// exactly representable values.
+///
+/// test/fix_literal_reject.c builds each refusal and CTest requires each build to fail.
+#if defined( __cplusplus )
+extern "C++"
+{
+	template <fixed_t V> struct fixConstant_
+	{
+		static constexpr fixed_t value = V;
+	};
+
+	template <class T> struct fixConstantIsLongDouble_
+	{
+		static constexpr bool value = false;
+	};
+
+	template <> struct fixConstantIsLongDouble_<long double>
+	{
+		static constexpr bool value = true;
+	};
+
+	// Not constexpr: reaching it in a constant expression is the error an out-of-range FIX gives.
+	inline double fixConstantOutOfRange_( double x )
+	{
+		return x;
+	}
+
+	template <class T> constexpr double fixConstantArg_( T x )
+	{
+		static_assert( !fixConstantIsLongDouble_<T>::value, "FIX( x ) takes a double, float or integer constant, not long double" );
+		return ( (double)x < FIX_CONSTANT_LIMIT_ && (double)x > -FIX_CONSTANT_LIMIT_ ) ? (double)x : fixConstantOutOfRange_( (double)x );
+	}
+}
+	#define FIX( x ) ( (fixed_t)fixConstant_<FIX_CONSTANT_VALUE_( fixConstantArg_( x ) )>::value )
+#elif defined( __GNUC__ ) || defined( __clang__ )
+	// The range check compares doubles, which -Wpedantic calls a GNU extension in a
+	// _Static_assert: it is one, on the compilers this branch is for, so that warning is off there.
+	#if defined( __clang__ )
+		#define FIX_CONSTANT_RANGE_PUSH_                                                                                      \
+			_Pragma( "clang diagnostic push" ) _Pragma( "clang diagnostic ignored \"-Wgnu-folding-constant\"" )
+		#define FIX_CONSTANT_RANGE_POP_ _Pragma( "clang diagnostic pop" )
+	#else
+		#define FIX_CONSTANT_RANGE_PUSH_ _Pragma( "GCC diagnostic push" ) _Pragma( "GCC diagnostic ignored \"-Wpedantic\"" )
+		#define FIX_CONSTANT_RANGE_POP_ _Pragma( "GCC diagnostic pop" )
+	#endif
+	#define FIX( x )                                                                                                          \
+		( FIX_CONSTANT_VALUE_( x ) +                                                                                          \
+		  (fixed_t)( 0 * sizeof( struct {                                                                                     \
+			  _Static_assert( __builtin_constant_p( x ), "FIX( x ) needs a compile-time constant: use fixFromDouble at run time" ); \
+			  _Static_assert( _Generic( ( x ), long double: 0, default: 1 ),                                                \
+							  "FIX( x ) takes a double, float or integer constant, not long double" );                        \
+			  FIX_CONSTANT_RANGE_PUSH_ _Static_assert( __builtin_constant_p( x ) && (double)( x ) < FIX_CONSTANT_LIMIT_ &&   \
+														   (double)( x ) > -FIX_CONSTANT_LIMIT_,                            \
+													   "FIX( x ) is out of range: |x| must be below 2^47" );               \
+			  FIX_CONSTANT_RANGE_POP_ int fixConstant_;                                                                     \
+		  } ) ) )
+#elif defined( _MSC_VER )
+	#define FIX( x )                                                                                                          \
+		( FIX_CONSTANT_VALUE_( x ) +                                                                                          \
+		  (fixed_t)( 0 * sizeof( char[( (double)( x ) < FIX_CONSTANT_LIMIT_ && (double)( x ) > -FIX_CONSTANT_LIMIT_ ) ? 1 : -1] ) ) )
+#else
+	#define FIX( x ) FIX_CONSTANT_VALUE_( x )
+#endif
 
 /// Left shift that is well defined for negative values (two's complement wrap).
 /// C makes shifting a negative value undefined; routing through unsigned keeps
@@ -277,91 +390,123 @@ FIX_ALWAYS_INLINE fixed_t fixMulDiv( fixed_t a, fixed_t b, fixed_t c )
 	return (fixed_t)fixInt128ToI64( q );
 }
 
-// The seed for the exact integer square root below. gcc and clang compile
-// __builtin_sqrt to the hardware instruction; plain MSVC has no such builtin and uses
-// <math.h>'s sqrt. Either spelling is only a STARTING POINT -- the repair loops that
-// follow drive the result to the exact integer floor from any nearby seed -- so the
-// choice cannot move a bit of output, and the frozen determinism hashes hold that.
-// Internal to this header; not part of the overridable macro set in base.h.
-#if defined( _MSC_VER ) && !defined( __clang__ )
-	#include <math.h>
-	#define FIX_SQRT_SEED( x ) sqrt( x )
+// The exact integer square root below is integer only: no floating-point instruction and no
+// libm, the same integer arithmetic on every compiler and both 128-bit backends.
+//
+// Leading zero count of a NONZERO 64-bit value, for the square root's normalization. gcc and
+// clang (clang-cl too) take the integer instruction; plain MSVC writes it out. Internal.
+FIX_ALWAYS_INLINE int fixSqrtLeadingZeros64( uint64_t x )
+{
+#if defined( __GNUC__ ) || defined( __clang__ )
+	return __builtin_clzll( x );
 #else
-	#define FIX_SQRT_SEED( x ) __builtin_sqrt( x )
+	int n = 0;
+	if ( ( x >> 32 ) == 0 ) { n += 32; x <<= 32; }
+	if ( ( x >> 48 ) == 0 ) { n += 16; x <<= 16; }
+	if ( ( x >> 56 ) == 0 ) { n += 8; x <<= 8; }
+	if ( ( x >> 60 ) == 0 ) { n += 4; x <<= 4; }
+	if ( ( x >> 62 ) == 0 ) { n += 2; x <<= 2; }
+	if ( ( x >> 63 ) == 0 ) { n += 1; }
+	return n;
 #endif
+}
 
-/// Exact integer square root of an unsigned 128 bit value (helper for fixSqrt).
+// floor( sqrt( x ) ) for a normalized x in [2^62, 2^64); the root is in [2^31, 2^32). Internal.
+//
+// Seed: the top eight bits of x (64..255) pick a chord of sqrt between table points
+// floor( sqrt( t * 2^54 ) ) for t = 64..256, and the next 24 bits place the seed along it.
+// sqrt is concave, so the chord is below the curve, by at most ( 1/32 ) t^-3/2 2^28 units at
+// t >= 64: a relative error under 2^-17. One integer Newton step r = ( r + x / r ) / 2 squares
+// that (halved) to under 2^-35, a fraction of one unit of the root. An integer Newton step from
+// any r > 0 lands at or above floor( sqrt( x ) ) (floor( ( r + floor( x / r ) ) / 2 ) ==
+// floor( ( r + x / r ) / 2 ) >= floor( sqrt( x ) ) by AM-GM), and clamping to 2^32 - 1, the
+// largest possible root, keeps that. So the root is r or r - 1, and one downward repair, on a
+// square that fits 64 bits, makes it exact.
+FIX_ALWAYS_INLINE uint64_t fixISqrtNormalized64( uint64_t x )
+{
+	static const uint32_t chord[193] = {
+		1073741824, 1082097917, 1090389976, 1098619451, 1106787738, 1114896182, 1122946078, 1130938678,
+		1138875187, 1146756770, 1154584552, 1162359620, 1170083025, 1177755783, 1185378877, 1192953260,
+		1200479854, 1207959552, 1215393219, 1222781696, 1230125796, 1237426310, 1244684004, 1251899624,
+		1259073893, 1266207513, 1273301168, 1280355522, 1287371221, 1294348894, 1301289153, 1308192592,
+		1315059792, 1321891317, 1328687718, 1335449531, 1342177280, 1348871472, 1355532606, 1362161167,
+		1368757628, 1375322450, 1381856085, 1388358973, 1394831545, 1401274219, 1407687407, 1414071509,
+		1420426919, 1426754019, 1433053184, 1439324782, 1445569170, 1451786701, 1457977717, 1464142555,
+		1470281544, 1476395008, 1482483260, 1488546612, 1494585365, 1500599817, 1506590260, 1512556977,
+		1518500249, 1524420351, 1530317550, 1536192111, 1542044293, 1547874349, 1553682528, 1559469075,
+		1565234230, 1570978228, 1576701301, 1582403675, 1588085574, 1593747216, 1599388817, 1605010587,
+		1610612736, 1616195465, 1621758977, 1627303469, 1632829133, 1638336161, 1643824740, 1649295053,
+		1654747283, 1660181608, 1665598201, 1670997237, 1676378885, 1681743311, 1687090680, 1692421154,
+		1697734891, 1703032049, 1708312781, 1713577239, 1718825574, 1724057932, 1729274458, 1734475295,
+		1739660584, 1744830464, 1749985070, 1755124538, 1760249000, 1765358587, 1770453427, 1775533649,
+		1780599375, 1785650731, 1790687838, 1795710815, 1800719781, 1805714852, 1810696144, 1815663770,
+		1820617841, 1825558469, 1830485761, 1835399825, 1840300768, 1845188694, 1850063706, 1854925905,
+		1859775393, 1864612268, 1869436629, 1874248571, 1879048192, 1883835583, 1888610839, 1893374052,
+		1898125312, 1902864708, 1907592330, 1912308264, 1917012596, 1921705413, 1926386797, 1931056832,
+		1935715601, 1940363184, 1944999662, 1949625114, 1954239617, 1958843251, 1963436090, 1968018211,
+		1972589688, 1977150595, 1981701005, 1986240990, 1990770622, 1995289971, 1999799107, 2004298098,
+		2008787013, 2013265920, 2017734884, 2022193972, 2026643249, 2031082779, 2035512627, 2039932855,
+		2044343526, 2048744701, 2053136442, 2057518809, 2061891861, 2066255658, 2070610259, 2074955720,
+		2079292101, 2083619456, 2087937843, 2092247317, 2096547933, 2100839745, 2105122807, 2109397172,
+		2113662894, 2117920024, 2122168614, 2126408715, 2130640378, 2134863654, 2139078591, 2143285239,
+		2147483648,
+	};
+	const uint64_t t = ( x >> 56 ) - 64;
+	const uint64_t along = ( x >> 32 ) & 0xFFFFFFu;
+	const uint64_t below = chord[t];
+	uint64_t r = ( below + ( ( ( chord[t + 1] - below ) * along ) >> 24 ) ) << 1;
+	r = ( r + x / r ) >> 1;
+	if ( r > 0xFFFFFFFFu )
+	{
+		r = 0xFFFFFFFFu;
+	}
+	r -= (uint64_t)( r * r > x );
+	return r;
+}
+
+/// Exact integer square root of an unsigned 128 bit value: floor( sqrt( hi * 2^64 + lo ) ).
+/// Integer only (the helper for fixSqrt and the vector lengths).
+///
+/// The input is shifted left by an even amount 2k so its top two bits are not both zero; the
+/// root of the shifted value, shifted right by k, is the root of the input (floor( floor( y ) /
+/// 2^k ) == floor( y / 2^k )). A 64-bit input stops at the 32-bit root of fixISqrtNormalized64.
+/// A wider one takes that root r1 of the top 64 bits m1 and one Newton step from s = r1 * 2^32:
+/// r = floor( ( s + m / s ) / 2 ) = s + floor( ( m - s^2 ) / ( 2s ) ), formed in 64 bits as
+/// ( ( m1 - r1^2 ) * 2^31 + ( low >> 33 ) ) / r1, exactly. It is at or above the root (as
+/// above), and since 0 <= sqrt( m ) - s < 2^32 and s >= 2^63, Newton's error
+/// ( sqrt( m ) - s )^2 / ( 2s ) is under one unit: the root is r or r - 1, and one 128-bit
+/// square decides.
 FIX_ALWAYS_INLINE uint64_t fixISqrt128High( uint64_t hi, uint64_t lo )
 {
-	// Up to 104 input bits the double seed has at most a few raw units of
-	// error and fits uint64_t. Repair against the full integer input, exactly
-	// as in the 64-bit arm. Lifted vector/quaternion norms land in this range.
-	if ( hi != 0 && hi < ( UINT64_C( 1 ) << 40 ) )
-	{
-		fixUInt128 n = fixUInt128Make( hi, lo );
-		uint64_t r = (uint64_t)FIX_SQRT_SEED( (double)hi * 18446744073709551616.0 + (double)lo );
-		while ( fixUInt128Gt( fixUInt128MulU64( r, r ), n ) ) { --r; }
-		while ( fixUInt128Le( fixUInt128MulU64( r + 1, r + 1 ), n ) ) { ++r; }
-		return r;
-	}
-
 	if ( hi == 0 )
 	{
-		// Common case: 64 bit input. Seed with the hardware double sqrt (an exact,
-		// correctly rounded IEEE operation) and repair to the exact integer floor.
-		// The result is exact on every platform, so determinism is preserved.
 		if ( lo == 0 )
 		{
 			return 0;
 		}
-
-		uint64_t r = (uint64_t)FIX_SQRT_SEED( (double)lo );
-		if ( r > 0xFFFFFFFFu )
-		{
-			r = 0xFFFFFFFFu;
-		}
-		// r <= UINT32_MAX, so its square fits uint64_t. After the downward
-		// repair, lo-r*r is nonnegative. The next square is <= lo exactly
-		// when that remainder exceeds 2*r; this avoids forming (r+1)^2,
-		// which would overflow at r == UINT32_MAX. At that endpoint the
-		// remainder is at most 2*r, so the upward repair cannot overflow r.
-		while ( r * r > lo )
-		{
-			r -= 1;
-		}
-		while ( lo - r * r > 2 * r )
-		{
-			r += 1;
-		}
-		return r;
+		const int shift = fixSqrtLeadingZeros64( lo ) & ~1;
+		return fixISqrtNormalized64( lo << shift ) >> ( shift >> 1 );
 	}
 
-	// Rare 128 bit case: restoring shift-subtract square root
-	fixUInt128 n = fixUInt128Make( hi, lo );
-	fixUInt128 x = n;
-	fixUInt128 c = FIX_UINT128_ZERO;
-	fixUInt128 d = fixUInt128Shl( fixUInt128FromU64( 1 ), 126 );
-	while ( fixUInt128Gt( d, n ) )
+	// 0 <= shift <= 62; lo >> 1 >> ( 63 - shift ) is lo >> ( 64 - shift ) without the
+	// undefined shift by 64 at shift == 0, where it is 0.
+	const int shift = fixSqrtLeadingZeros64( hi ) & ~1;
+	const uint64_t mh = ( hi << shift ) | ( ( lo >> 1 ) >> ( 63 - shift ) );
+	const uint64_t ml = lo << shift;
+
+	const uint64_t r1 = fixISqrtNormalized64( mh );
+	// m1 - r1^2 <= 2 * r1 < 2^33, so the shifted remainder and the numerator fit 64 bits.
+	const uint64_t remainder = mh - r1 * r1;
+	uint64_t q = ( ( remainder << 31 ) | ( ml >> 33 ) ) / r1;
+	// The root is below ( r1 + 1 ) * 2^32 (m1 < ( r1 + 1 )^2), so capping q keeps r at or above
+	// it and keeps r1 * 2^32 + q inside 64 bits.
+	if ( q > 0xFFFFFFFFu )
 	{
-		d = fixUInt128Shr( d, 2 );
+		q = 0xFFFFFFFFu;
 	}
-
-	while ( !fixUInt128Eq( d, FIX_UINT128_ZERO ) )
-	{
-		fixUInt128 cd = fixUInt128Add( c, d );
-		if ( fixUInt128Ge( x, cd ) )
-		{
-			x = fixUInt128Sub( x, cd );
-			c = fixUInt128Add( fixUInt128Shr( c, 1 ), d );
-		}
-		else
-		{
-			c = fixUInt128Shr( c, 1 );
-		}
-		d = fixUInt128Shr( d, 2 );
-	}
-
-	return fixUInt128Lo( c );
+	uint64_t r = ( r1 << 32 ) + q;
+	r -= (uint64_t)fixUInt128Gt( fixUInt128MulU64( r, r ), fixUInt128Make( mh, ml ) );
+	return r >> ( shift >> 1 );
 }
 
 /// Fixed-point square root. Exact (round toward zero). Negative inputs return 0.

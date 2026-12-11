@@ -4,9 +4,16 @@ This directory is a **generated copy** of [mas-bandwidth/fixed](https://github.c
 the deterministic fixed-point math library that Fixed3D's own fixed-point core was
 extracted into.
 
-    Pinned at: v1.6.0  (d537f4e9c9ef2061734a28cd1c0aaf66900c1646)
+    Pinned at: unreleased-ae8f2fb  (ae8f2fb41921fa08d86d86ff6a7f6051243d3ed3)
 
-fixed v1.6.0, after [#68](https://github.com/mas-bandwidth/fixed/pull/68): the wide (Q112.16) and
+fixed main after [#74](https://github.com/mas-bandwidth/fixed/pull/74): `fixISqrt128High` seeds from
+an integer estimate, so `FIX_SQRT_SEED` -- the library's last floating point -- is gone, and every
+square root, length and normalize is bit-identical to v1.6.0. Also since v1.6.0: `FIX( x )` takes only
+a compile-time constant (#73; run-time values go through `fixFromDouble`, which rounds the same way),
+and `fixed_turn.h` (#72). moo's `extern/fixed` moves to the same commit, as
+`tools/moo-fixed3d-compare.sh` requires.
+
+Previous pin, v1.6.0 (d537f4e), after [#68](https://github.com/mas-bandwidth/fixed/pull/68): the wide (Q112.16) and
 time (Q32.32) types follow `fixed_t`'s overflow rule (add, subtract, negate, offset and multiply wrap
 by default and saturate under `FIX_SATURATE`; division and narrowing always saturate), and
 `fixWideMul` / `fixWideDiv` use 256-bit intermediates. Only `fixed_wide.h`, `fixed_time.h` and

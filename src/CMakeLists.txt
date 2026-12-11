@@ -168,6 +168,14 @@ if (BOX3D_COMPILE_WARNING_AS_ERROR)
 	set_target_properties(box3d PROPERTIES COMPILE_WARNING_AS_ERROR ON)
 endif()
 
+# fixed's FIX( x ) range-checks its constant with a double comparison inside _Static_assert, a GNU
+# folding that -pedantic reports on clang. fixed turns the warning off around the check with _Pragma,
+# but clang loses that pragma when FIX is nested in a macro argument (B3_ASSERT( x >= B3_FIX( 0.0f ) ),
+# and fixed's own FIX_ASSERTs), so -pedantic leaves this one warning to fixed.
+if (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+	target_compile_options(box3d PRIVATE -Wno-gnu-folding-constant)
+endif()
+
 if (BOX3D_PROFILE)
 	target_compile_definitions(box3d PRIVATE BOX3D_PROFILE)
    	set(TRACY_DELAYED_INIT ON CACHE BOOL "Enable delayed init for Tracy" FORCE)
