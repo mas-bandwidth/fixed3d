@@ -242,6 +242,9 @@ endif()
 # Enable asserts in release with debug info
 target_compile_definitions(box3d PUBLIC "$<$<CONFIG:RELWITHDEBINFO>:B3_ENABLE_ASSERT>")
 
+# fixed's FIX( x ) of a variable does not compile, so it cannot put floating point in a running program
+target_compile_definitions(box3d PUBLIC FIX_REQUIRE_CONSTANT)
+
 if (MSVC)
 	message(STATUS "Fixed3D on MSVC")
 	if (BUILD_SHARED_LIBS)

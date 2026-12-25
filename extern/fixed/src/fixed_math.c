@@ -368,6 +368,19 @@ int32_t fixNormalizeComponent30( int64_t raw, uint64_t length )
 	// stays defined at INT64_MIN, where negating the signed value is not. Spelled 0 - x, not -x,
 	// because MSVC warns C4146 on unary minus of an unsigned value.
 	uint64_t magnitude = raw < 0 ? (uint64_t)0 - (uint64_t)raw : (uint64_t)raw;
+#if defined( __wasm__ )
+	// WebAssembly has no 128-bit divide, so the general case below is a slow library call. A Q2.30
+	// component is at most 2^31, and then the rounded numerator fits in 64 bits: the same quotient.
+	if ( magnitude <= (uint64_t)1 << 31 && length < (uint64_t)1 << 63 )
+	{
+		uint64_t small = ( ( magnitude << FIX30_FRACTION_BITS ) + ( length >> 1 ) ) / length;
+		if ( small > (uint64_t)FIX30_ONE )
+		{
+			small = (uint64_t)FIX30_ONE;
+		}
+		return raw < 0 ? -(int32_t)small : (int32_t)small;
+	}
+#endif
 	fixUInt128 numerator = fixUInt128Add( fixUInt128Shl( fixUInt128FromU64( magnitude ), FIX30_FRACTION_BITS ),
 										  fixUInt128FromU64( length >> 1 ) );
 

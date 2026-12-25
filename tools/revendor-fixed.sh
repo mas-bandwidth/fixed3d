@@ -18,12 +18,11 @@
 set -euo pipefail
 
 FIXED_REPO="https://github.com/mas-bandwidth/fixed.git"
-# fixed main after #74: fixISqrt128High seeds from an integer estimate, so FIX_SQRT_SEED, the
-# library's last floating point, is gone; every result is bit-identical to v1.6.0. Also since
-# v1.6.0: FIX( x ) takes only compile-time constants (#73) and fixed_turn.h (#72).
+# fixed v1.7.0: FIX( x ) is held to a compile-time constant where the build defines FIX_REQUIRE_CONSTANT, as this
+# library's does (src/CMakeLists.txt); every result is bit-identical to the previous pin, ae8f2fb.
 # Pinned by immutable commit rather than a branch; moo vendors the same commit.
-FIXED_PIN="ae8f2fb41921fa08d86d86ff6a7f6051243d3ed3"
-FIXED_VERSION="unreleased-ae8f2fb"
+FIXED_PIN="b7b16c56bbf7082bee5d2f720b039dd4a682f07d"
+FIXED_VERSION="v1.7.0"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DEST="$ROOT/extern/fixed"

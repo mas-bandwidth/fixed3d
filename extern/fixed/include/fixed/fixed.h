@@ -53,7 +53,7 @@ typedef int64_t fixed_t;
 #define FIX_MIN ( -INT64_MAX )
 
 /// The rounding FIX does, with no check that x is a constant. Not for use outside this header:
-/// FIX is the public spelling, and fixFromDouble the run-time one.
+/// FIX is the public spelling.
 #define FIX_CONSTANT_VALUE_( x )                                                                                              \
 	( (fixed_t)( (double)( x ) * (double)FIX_ONE + ( (double)( x ) >= 0.0 ? 0.5 : -0.5 ) ) )
 
@@ -63,17 +63,24 @@ typedef int64_t fixed_t;
 // FIX's rounding happens in double, and is pinned in test/fix_literal_table.h. Where the compiler
 // evaluates double arithmetic in a wider type (FLT_EVAL_METHOD != 0: x87 without SSE, or clang's
 // -ffp-eval-method=extended) the + 0.5 can round differently and the pins, and fixFromDouble's
-// results, no longer hold. FIX_ALLOW_EXCESS_PRECISION builds anyway, with no such promise.
+// results, no longer hold. FIX_REQUIRE_CONSTANT refuses such a compiler, and
+// FIX_ALLOW_EXCESS_PRECISION builds there anyway, with no such promise.
 #include <float.h>
-#if defined( FLT_EVAL_METHOD ) && FLT_EVAL_METHOD != 0 && !defined( FIX_ALLOW_EXCESS_PRECISION )
+#if defined( FIX_REQUIRE_CONSTANT ) && defined( FLT_EVAL_METHOD ) && FLT_EVAL_METHOD != 0 && !defined( FIX_ALLOW_EXCESS_PRECISION )
 	#error "fixed needs FLT_EVAL_METHOD == 0 (use SSE2 on 32-bit x86): double rounding must match every other platform"
 #endif
 
-/// Convert a numeric constant to fixed point at compile time, e.g. FIX( 1.5f ).
+/// Convert a numeric literal to fixed point at compile time, e.g. FIX( 1.5f ).
 /// Works in static initializers. Rounds to nearest: x * 2^16 + 0.5 (or - 0.5) in double,
 /// truncated toward zero, which every compiler with FLT_EVAL_METHOD == 0 folds the same way
-/// (checked above; test/fix_literal_test.c pins the table, including the cases where the + 0.5
-/// itself rounds).
+/// (test/fix_literal_test.c pins the table, including the cases where the + 0.5 itself rounds).
+///
+/// Nothing stops a variable here: FIX( x ) of one compiles and does the same arithmetic in
+/// double at run time. fixFromDouble says that openly.
+///
+/// FIX_REQUIRE_CONSTANT, defined by you for the whole build, makes the compiler hold it to a
+/// constant, so no floating point can reach a running program through FIX. Values are the same.
+/// The rest of this comment is about that form.
 ///
 /// x MUST be a constant the compiler evaluates while compiling: a double, float or integer
 /// constant expression, with |x| below 2^47 (FIX( 1e30 ), infinities and NaN do not compile). A
@@ -109,7 +116,9 @@ typedef int64_t fixed_t;
 /// exactly representable values.
 ///
 /// test/fix_literal_reject.c builds each refusal and CTest requires each build to fail.
-#if defined( __cplusplus )
+#if !defined( FIX_REQUIRE_CONSTANT )
+	#define FIX( x ) FIX_CONSTANT_VALUE_( x )
+#elif defined( __cplusplus )
 extern "C++"
 {
 	template <fixed_t V> struct fixConstant_
@@ -314,6 +323,15 @@ FIX_ALWAYS_INLINE fixInt128 fixInt128Div( fixInt128 a, fixInt128 b )
 /// on, and duplicating it would buy nothing.
 FIX_ALWAYS_INLINE fixed_t fixMul( fixed_t a, fixed_t b )
 {
+#if defined( __wasm__ )
+	// WebAssembly has no 64x64 to 128 multiply: the product below is a library call. When both
+	// operands fit in 32 bits (nearly always) so does the product in 64, and one i64.mul gives
+	// the same bits. Nothing in this range saturates.
+	if ( a == (int32_t)a && b == (int32_t)b )
+	{
+		return ( a * b + FIX_HALF ) >> FIX_FRACTION_BITS;
+	}
+#endif
 	// Round half up, then shift out the fraction bits (arithmetic shift)
 #if FIX_INT128_EMULATED
 	fixInt128 product = fixInt128MulI64( a, b );
@@ -389,6 +407,14 @@ FIX_ALWAYS_INLINE fixed_t fixMulDiv( fixed_t a, fixed_t b, fixed_t c )
 	}
 	return (fixed_t)fixInt128ToI64( q );
 }
+
+// Not used by this library. The square root below once started from it, and code outside may use it.
+#if defined( _MSC_VER ) && !defined( __clang__ )
+	#include <math.h>
+	#define FIX_SQRT_SEED( x ) sqrt( x )
+#else
+	#define FIX_SQRT_SEED( x ) __builtin_sqrt( x )
+#endif
 
 // The exact integer square root below is integer only: no floating-point instruction and no
 // libm, the same integer arithmetic on every compiler and both 128-bit backends.

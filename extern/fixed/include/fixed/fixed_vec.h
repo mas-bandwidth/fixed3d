@@ -168,11 +168,33 @@ FIX_INLINE fixVec3 fixVecNeg( fixVec3 a )
 // entire suite asserts the same frozen hashes, so the arms cannot drift in silence. The
 // exempt set is enumerated in fixed_int128.h next to the no-bare-operator rule.
 
+#if defined( __wasm__ )
+// WebAssembly has no 64x64 to 128 multiply: each product at 128 bits is a library call. Below
+// 2^30 in magnitude, as unit quaternions and most vectors are, four products and their sum fit
+// in 64 bits, so the reductions below give the same bits with plain arithmetic.
+FIX_ALWAYS_INLINE uint64_t fixAbove30( fixed_t a, fixed_t b, fixed_t c )
+{
+	const uint64_t bias = (uint64_t)1 << 30;
+	return ( ( (uint64_t)a + bias ) | ( (uint64_t)b + bias ) | ( (uint64_t)c + bias ) ) >> 31;
+}
+
+FIX_ALWAYS_INLINE fixed_t fixRound64( int64_t raw )
+{
+	return ( raw + FIX_HALF ) >> FIX_FRACTION_BITS;
+}
+#endif
+
 /// Exact dot product accumulated at 128 bits, scaled by 2^(2*FIX_FRACTION_BITS).
 /// No per-component rounding or saturation, so sign tests and comparisons on the
 /// raw value are exact even for sub-resolution results.
 FIX_INLINE fixInt128 fixDotRaw( fixVec3 a, fixVec3 b )
 {
+#if defined( __wasm__ )
+	if ( ( fixAbove30( a.x, a.y, a.z ) | fixAbove30( b.x, b.y, b.z ) ) == 0 )
+	{
+		return fixInt128FromI64( a.x * b.x + a.y * b.y + a.z * b.z );
+	}
+#endif
 #if FIX_INT128_EMULATED
 	return fixInt128Add( fixInt128Add( fixInt128MulI64( a.x, b.x ), fixInt128MulI64( a.y, b.y ) ),
 						 fixInt128MulI64( a.z, b.z ) );
@@ -641,6 +663,12 @@ FIX_INLINE fixVec3 fixInvRotateVector( fixQuat q, fixVec3 v )
 /// One rounding on the exact 128-bit sum.
 FIX_INLINE fixed_t fixDotQuat( fixQuat a, fixQuat b )
 {
+#if defined( __wasm__ )
+	if ( ( fixAbove30( a.v.x, a.v.y, a.v.z ) | fixAbove30( b.v.x, b.v.y, b.v.z ) | fixAbove30( a.s, b.s, 0 ) ) == 0 )
+	{
+		return fixRound64( a.v.x * b.v.x + a.v.y * b.v.y + a.v.z * b.v.z + a.s * b.s );
+	}
+#endif
 #if defined( FIX_SATURATE )
 	// Four products reach 2^128. Each held partial sum keeps its true sign and stays past
 	// +/-2^126 whatever the terms still to come, so fixFromDotRaw saturates it correctly;
@@ -659,6 +687,17 @@ FIX_INLINE fixed_t fixDotQuat( fixQuat a, fixQuat b )
 /// a single rounding.
 FIX_INLINE fixQuat fixMulQuat( fixQuat q1, fixQuat q2 )
 {
+#if defined( __wasm__ )
+	if ( ( fixAbove30( q1.v.x, q1.v.y, q1.v.z ) | fixAbove30( q2.v.x, q2.v.y, q2.v.z ) | fixAbove30( q1.s, q2.s, 0 ) ) == 0 )
+	{
+		fixQuat r;
+		r.v.x = fixRound64( q1.v.y * q2.v.z - q1.v.z * q2.v.y + q1.s * q2.v.x + q2.s * q1.v.x );
+		r.v.y = fixRound64( q1.v.z * q2.v.x - q1.v.x * q2.v.z + q1.s * q2.v.y + q2.s * q1.v.y );
+		r.v.z = fixRound64( q1.v.x * q2.v.y - q1.v.y * q2.v.x + q1.s * q2.v.z + q2.s * q1.v.z );
+		r.s = fixRound64( q1.s * q2.s - ( q1.v.x * q2.v.x + q1.v.y * q2.v.y + q1.v.z * q2.v.z ) );
+		return r;
+	}
+#endif
 	// v = cross(q1.v, q2.v) + q1.s * q2.v + q2.s * q1.v
 	// s = q1.s * q2.s - dot(q1.v, q2.v)
 #if defined( FIX_SATURATE )
@@ -720,6 +759,17 @@ FIX_INLINE fixQuat fixMulQuat( fixQuat q1, fixQuat q2 )
 /// inv(q1) * q2
 FIX_INLINE fixQuat fixInvMulQuat( fixQuat q1, fixQuat q2 )
 {
+#if defined( __wasm__ )
+	if ( ( fixAbove30( q1.v.x, q1.v.y, q1.v.z ) | fixAbove30( q2.v.x, q2.v.y, q2.v.z ) | fixAbove30( q1.s, q2.s, 0 ) ) == 0 )
+	{
+		fixQuat r;
+		r.v.x = fixRound64( q2.v.y * q1.v.z - q2.v.z * q1.v.y + q1.s * q2.v.x - q2.s * q1.v.x );
+		r.v.y = fixRound64( q2.v.z * q1.v.x - q2.v.x * q1.v.z + q1.s * q2.v.y - q2.s * q1.v.y );
+		r.v.z = fixRound64( q2.v.x * q1.v.y - q2.v.y * q1.v.x + q1.s * q2.v.z - q2.s * q1.v.z );
+		r.s = fixRound64( q1.s * q2.s + ( q1.v.x * q2.v.x + q1.v.y * q2.v.y + q1.v.z * q2.v.z ) );
+		return r;
+	}
+#endif
 	// v = cross(q2.v, q1.v) + q1.s * q2.v - q2.s * q1.v
 	// s = q1.s * q2.s + dot(q1.v, q2.v)
 #if defined( FIX_SATURATE )
